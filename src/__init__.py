@@ -1,0 +1,1 @@
+"""EcoScanner AI core package."""

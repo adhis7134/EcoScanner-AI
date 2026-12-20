@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>EcoScanner AI — Deteksi Sampah Organik & Anorganik</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
+</head>
+<body data-theme-state="idle">
+    <div class="app-shell">
+        <header class="top-bar">
+            <div class="brand">
+                <div class="brand-logo" aria-hidden="true">♻️</div>
+                <div>
+                    <h1>EcoScanner <span>AI</span></h1>
+                    <p class="brand-sub">Deteksi Sampah Organik &amp; Anorganik Real-Time (YOLOv8)</p>
+                </div>
+            </div>
+
+            <div class="header-actions">
+                <div id="model-badge" class="model-badge {{ 'badge-taco' if model_status.model_mode == 'taco' else 'badge-demo' }}">
+                    <span class="status-dot"></span>
+                    <span id="model-badge-text">
+                        {% if model_status.model_mode == 'taco' %}
+                            Model TACO ({{ model_status.model_name }}) · {{ model_status.class_count }} Kelas
+                        {% else %}
+                            Mode Demo ({{ model_status.model_name }}) · {{ model_status.device|upper }}
+                        {% endif %}
+                    </span>
+                </div>
+                <button id="btn-open-classes" class="btn btn-ghost btn-sm" type="button">
+                    Daftar Kelas
+                </button>
+            </div>
+        </header>
+
+        {% if model_status.model_mode != 'taco' %}
+        <div class="demo-notice" id="demo-notice">
+            <div class="demo-notice-content">
+                <strong>Info Mode Demo:</strong> File <code>models/best_sampah_komprehensif.pt</code> belum ditemukan, sehingga sistem memakai model dasar <code>yolov8n.pt</code>.
+                Anda tetap bisa menguji kamera, upload gambar, dan deteksi objek umum (misalnya <em>botol, gelas, buah, buku, ponsel</em>).
+                Untuk akurasi 59 kelas sampah TACO, jalankan notebook di <code>training/EcoScanner_Train_TACO_Colab.ipynb</code>.
+            </div>
+            <button type="button" class="btn-close-notice" id="btn-close-notice" aria-label="Tutup pemberitahuan">×</button>
+        </div>
+        {% endif %}
+
+        <main class="main-grid">
+            <!-- Kolom Kiri: Area Kamera / Upload & Panduan Mitigasi -->
+            <div class="primary-column">
+            <section class="scanner-panel card" id="scanner-panel">
+                <div class="panel-header">
+                    <div class="mode-tabs" role="tablist">
+                        <button type="button" class="tab-btn active" id="tab-camera" data-mode="camera" role="tab" aria-selected="true">
+                            Kamera Live
+                        </button>
+                        <button type="button" class="tab-btn" id="tab-upload" data-mode="upload" role="tab" aria-selected="false">
+                            Upload Gambar
+                        </button>
+                    </div>
+
+                    <div class="live-metrics">
+                        <span class="metric-pill" id="fps-pill">Latensi: — ms</span>
+                        <span class="metric-pill category-pill" id="dominant-pill">Siap Memindai</span>
+                    </div>
+                </div>
+
+                <!-- Viewport Media + Canvas Overlay -->
+                <div class="viewport-wrapper" id="viewport-wrapper">
+                    <video id="camera-video" autoplay playsinline muted class="hidden"></video>
+                    <img id="upload-preview" alt="Pratinjau gambar sampah" class="hidden" />
+                    <canvas id="overlay-canvas"></canvas>
+
+                    <!-- Placeholder awal sebelum kamera/gambar aktif -->
+                    <div class="viewport-placeholder" id="viewport-placeholder">
+                        <div class="placeholder-icon">📷</div>
+                        <h2 id="placeholder-title">Scanner Kamera Siap Digunakan</h2>
+                        <p id="placeholder-desc">
+                            Klik <strong>Mulai Kamera</strong> untuk pemindaian <em>hands-free</em> secara otomatis, atau pindah ke tab <strong>Upload Gambar</strong>.
+                        </p>
+                        <div class="placeholder-actions">
+                            <button type="button" class="btn btn-primary" id="btn-quick-start">
+                                Mulai Kamera Sekarang
+                            </button>
+                            <a id="btn-open-localhost" class="btn btn-secondary hidden" href="#">
+                                Buka via localhost (Aktifkan Kamera)
+                            </a>
+                        </div>
+                    </div>
+
+                    <!-- Dropzone overlay untuk mode Upload -->
+                    <div class="dropzone hidden" id="upload-dropzone">
+                        <input type="file" id="file-input" accept="image/*" class="hidden" />
+                        <div class="dropzone-inner">
+                            <div class="placeholder-icon">🖼️</div>
+                            <h3>Seret &amp; Lepas Gambar Sampah di Sini</h3>
+                            <p>Mendukung format JPG, PNG, dan WEBP</p>
+                            <button type="button" class="btn btn-primary" id="btn-choose-file">Pilih File Gambar</button>
+                        </div>
+                    </div>
+
+                    <!-- Status kamera paused -->
+                    <div class="scan-banner hidden" id="paused-banner">Pemindaian Dijeda</div>
+                </div>
+
+                <!-- Toolbar Kontrol Kamera -->
+                <div class="toolbar" id="camera-toolbar">
+                    <div class="toolbar-group">
+                        <button type="button" class="btn btn-primary" id="btn-toggle-camera">Mulai Kamera</button>
+                        <button type="button" class="btn btn-secondary" id="btn-pause-scan" disabled>Jeda Scan</button>
+                        <button type="button" class="btn btn-ghost" id="btn-switch-facing" title="Ganti kamera depan/belakang">
+                            🔄 Ganti Kamera
+                        </button>
+                    </div>
+
+                    <div class="toolbar-group">
+                        <select id="camera-select" class="select-input" aria-label="Pilih perangkat kamera" title="Pilih Kamera">
+                            <option value="">Kamera Default</option>
+                        </select>
+
+                        <label class="toggle-chip" title="Cerminkan pratinjau horizontal (umum untuk kamera depan)">
+                            <input type="checkbox" id="chk-mirror" />
+                            <span>Mirror</span>
+                        </label>
+                    </div>
+                </div>
+
+                <!-- Toolbar Mode Upload -->
+                <div class="toolbar hidden" id="upload-toolbar">
+                    <div class="toolbar-group">
+                        <button type="button" class="btn btn-primary" id="btn-upload-another">Pilih Gambar Baru</button>
+                        <button type="button" class="btn btn-secondary" id="btn-rescan-upload" disabled>Deteksi Ulang</button>
+                    </div>
+                    <div class="toolbar-group">
+                        <span class="file-name-label" id="upload-file-name">Belum ada file dipilih</span>
+                    </div>
+                </div>
+
+                <!-- Pengaturan Threshold & Interval -->
+                <div class="settings-bar">
+                    <div class="setting-item slider-group">
+                        <div class="setting-label-row">
+                            <label for="conf-slider">Confidence Threshold</label>
+                            <strong id="conf-value">0.20 (20%)</strong>
+                        </div>
+                        <input type="range" id="conf-slider" min="0.10" max="0.90" step="0.05" value="0.20" />
+                        <div class="preset-row">
+                            <span class="preset-hint">Preset:</span>
+                            <button type="button" class="preset-chip" data-conf="0.15">0.15</button>
+                            <button type="button" class="preset-chip active" data-conf="0.20">0.20 (Paper)</button>
+                            <button type="button" class="preset-chip" data-conf="0.25">0.25</button>
+                            <button type="button" class="preset-chip" data-conf="0.45">0.45 (Ketat)</button>
+                        </div>
+                    </div>
+
+                    <div class="setting-item compact-settings">
+                        <div class="setting-label-row">
+                            <label for="interval-select">Interval Loop Kamera</label>
+                        </div>
+                        <select id="interval-select" class="select-input">
+                            <option value="0">Secepat Server (Real-Time)</option>
+                            <option value="250" selected>Seimbang (250 ms)</option>
+                            <option value="600">Hemat CPU (600 ms)</option>
+                        </select>
+
+                        {% if model_status.model_mode != 'taco' %}
+                        <label class="checkbox-row">
+                            <input type="checkbox" id="chk-filter-non-waste" checked />
+                            <span>Saring objek non-sampah (orang/furnitur) di Mode Demo</span>
+                        </label>
+                        {% endif %}
+                    </div>
+                </div>
+            </section>
+
+            <!-- Panel Panduan Mitigasi & Penanganan Sampah -->
+            <section class="card mitigation-card" id="mitigation-card">
+                <div class="card-header">
+                    <div>
+                        <h3>Panduan Mitigasi &amp; Penanganan Sampah</h3>
+                        <p class="hint-text">Langkah penanganan aman setelah objek berhasil dipindai</p>
+                    </div>
+                    <div class="header-mini-actions">
+                        <span class="count-badge" id="mitigation-status-pill">Menunggu Scan</span>
+                        <button type="button" class="btn btn-ghost btn-xs hidden" id="btn-clear-mitigation">Bersihkan</button>
+                    </div>
+                </div>
+                <div id="mitigation-tabs" class="mitigation-tabs hidden"></div>
+                <div id="mitigation-content" class="mitigation-content">
+                    <div class="empty-state">
+                        Arahkan kamera ke sampah atau unggah gambar untuk melihat rekomendasi tong sampah, tingkat risiko, dan langkah mitigasinya.
+                    </div>
+                </div>
+            </section>
+            </div>
+
+            <!-- Kolom Kanan: Hasil Deteksi, Statistik, & Riwayat -->
+            <aside class="sidebar-panel">
+                <!-- Hasil Deteksi Frame Saat Ini -->
+                <section class="card results-card">
+                    <div class="card-header">
+                        <h3>Objek Terdeteksi</h3>
+                        <span class="count-badge" id="current-count">0 objek</span>
+                    </div>
+                    <div id="detections-list" class="detections-list">
+                        <div class="empty-state">
+                            Belum ada objek sampah terdeteksi. Arahkan kamera ke sampah atau unggah foto.
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Statistik Sesi -->
+                <section class="card stats-card">
+                    <div class="card-header">
+                        <h3>Statistik Sesi</h3>
+                        <div class="header-mini-actions">
+                            <button type="button" class="btn btn-ghost btn-xs" id="btn-export-csv" title="Unduh riwayat CSV">CSV</button>
+                            <button type="button" class="btn btn-ghost btn-xs" id="btn-reset-stats">Reset</button>
+                        </div>
+                    </div>
+
+                    <div class="kpi-grid">
+                        <div class="kpi-box">
+                            <span class="kpi-label">Total</span>
+                            <strong class="kpi-value" id="stat-total">0</strong>
+                        </div>
+                        <div class="kpi-box kpi-organik">
+                            <span class="kpi-label">Organik</span>
+                            <strong class="kpi-value" id="stat-organik">0</strong>
+                        </div>
+                        <div class="kpi-box kpi-anorganik">
+                            <span class="kpi-label">Anorganik</span>
+                            <strong class="kpi-value" id="stat-anorganik">0</strong>
+                        </div>
+                    </div>
+
+                    <div class="subcat-breakdown" id="subcat-breakdown"></div>
+                </section>
+
+                <!-- Riwayat Deteksi -->
+                <section class="card history-card">
+                    <div class="card-header">
+                        <h3>Riwayat Terbaru</h3>
+                        <span class="hint-text">Auto-deduplikasi 3 dtk</span>
+                    </div>
+                    <ul id="history-list" class="history-list">
+                        <li class="empty-state">Riwayat deteksi masih kosong.</li>
+                    </ul>
+                </section>
+            </aside>
+        </main>
+    </div>
+
+    <!-- Modal Daftar Kelas Sampah -->
+    <div class="modal-backdrop hidden" id="classes-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <div class="modal-content card">
+            <div class="modal-header">
+                <div>
+                    <h3 id="modal-title">Taksonomi Kelas Sampah (TACO → Organik / Anorganik)</h3>
+                    <p class="hint-text">Pemetaan material berdasarkan arsitektur EcoScanner AI</p>
+                </div>
+                <button type="button" class="btn-close-notice" id="btn-close-modal" aria-label="Tutup modal">×</button>
+            </div>
+            <div class="modal-body" id="classes-modal-body">
+                <p>Memuat daftar kelas...</p>
+            </div>
+        </div>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/scanner.js') }}"></script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Datasets & Training runs
+datasets/
+data/
+runs/
+*.cache
+wandb/
+
+# Model weights (keep README, ignore large weight binaries except if user wants to commit)
+models/*.pt
+!models/.gitkeep
+*.onnx
+*.engine
+
+# IDE & OS
+.vscode/
+.DS_Store
+Thumbs.db
+.env
+.ultralytics/
